@@ -1,0 +1,168 @@
+services:
+  postgres-shard-1:
+    image: postgres:16-alpine
+    env_file:
+      - config/postgres-shard-1.env
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir -p /wal-archive
+        chown -R postgres:postgres /wal-archive
+        exec docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=60s
+      - -c
+      - max_wal_senders=5
+      - -c
+      - hba_file=/etc/postgresql/pg_hba-pitr.conf
+      - -c
+      - archive_command=if [ ! -f /wal-archive/%f ]; then cp %p /wal-archive/%f; elif cmp -s %p /wal-archive/%f; then true; else false; fi
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_shard_1_data:/var/lib/postgresql/data
+      - ./wal-archive/shard-1:/wal-archive
+      - ./config/pg_hba-pitr.conf:/etc/postgresql/pg_hba-pitr.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - disaster_recovery_net
+
+  postgres-shard-2:
+    image: postgres:16-alpine
+    env_file:
+      - config/postgres-shard-2.env
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir -p /wal-archive
+        chown -R postgres:postgres /wal-archive
+        exec docker-entrypoint.sh "$$@"
+      - docker-entrypoint.sh
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=60s
+      - -c
+      - max_wal_senders=5
+      - -c
+      - hba_file=/etc/postgresql/pg_hba-pitr.conf
+      - -c
+      - archive_command=if [ ! -f /wal-archive/%f ]; then cp %p /wal-archive/%f; elif cmp -s %p /wal-archive/%f; then true; else false; fi
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres_shard_2_data:/var/lib/postgresql/data
+      - ./wal-archive/shard-2:/wal-archive
+      - ./config/pg_hba-pitr.conf:/etc/postgresql/pg_hba-pitr.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - disaster_recovery_net
+
+  postgres-restore-shard-1:
+    image: postgres:16-alpine
+    env_file:
+      - config/postgres-restore-shard-1.env
+    ports:
+      - "15433:5432"
+    volumes:
+      - postgres_restore_shard_1_data:/var/lib/postgresql/data
+      - ./wal-restore/shard-1:/wal-restore:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - disaster_recovery_net
+
+  postgres-restore-shard-2:
+    image: postgres:16-alpine
+    env_file:
+      - config/postgres-restore-shard-2.env
+    ports:
+      - "15434:5432"
+    volumes:
+      - postgres_restore_shard_2_data:/var/lib/postgresql/data
+      - ./wal-restore/shard-2:/wal-restore:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - disaster_recovery_net
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    env_file:
+      - config/minio.env
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - disaster_recovery_net
+
+  minio-init:
+    image: minio/mc:latest
+    env_file:
+      - config/minio.env
+    depends_on:
+      - minio
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do
+          echo "waiting for minio"
+          sleep 2
+        done
+        mc mb --ignore-existing "local/$$MINIO_BUCKET"
+        echo "bucket ready: $$MINIO_BUCKET"
+    networks:
+      - disaster_recovery_net
+
+  postgres-tools:
+    image: postgres:16-alpine
+    profiles:
+      - tools
+    networks:
+      - disaster_recovery_net
+
+volumes:
+  postgres_shard_1_data:
+  postgres_shard_2_data:
+  postgres_restore_shard_1_data:
+  postgres_restore_shard_2_data:
+  minio_data:
+
+networks:
+  disaster_recovery_net:
+    driver: bridge
