@@ -1,32 +1,31 @@
 # Scripts
 
-Thư mục `scripts/` được chia theo nhóm công việc để dễ tìm lệnh khi vận hành demo.
+Thư mục `scripts/` chứa các lệnh vận hành cho luồng PITR chính của dự án.
 
-## Cấu Trúc
+## Luồng Chính
 
 ```text
-scripts/
-  env/          kiểm tra service và khởi tạo schema
-  data/         sinh, import và kiểm tra dữ liệu trên shards
-  backup/       tạo backup, chia chunk, sync WAL, backup tự động
-  restore/      restore full backup và PITR vào restore shards
-  experiments/  mô phỏng crash và đo RPO
+khởi tạo môi trường
+-> sinh/import dữ liệu ban đầu
+-> mô phỏng dữ liệu vào liên tục
+-> backup base hằng ngày
+-> sync WAL định kỳ
+-> mô phỏng lỗi
+-> restore PITR
+-> đo RPO
 ```
 
-## Nhóm Lệnh Chính
-
-### `env/`
-
-Dùng khi mới khởi động hệ thống hoặc cần khởi tạo lại schema:
+## `env/`
 
 ```bash
 bash scripts/env/check_services.sh
 bash scripts/env/init_schema.sh
 ```
 
-### `data/`
+- `check_services.sh`: kiểm tra source shards và MinIO.
+- `init_schema.sh`: tạo schema `financial_logs` trên source shards.
 
-Dùng để tạo dataset, import vào 2 source shards, kiểm tra số lượng bản ghi, hoặc giả lập workload liên tục:
+## `data/`
 
 ```bash
 python3 scripts/data/generate_financial_logs.py --target-size-mb 500
@@ -35,39 +34,62 @@ bash scripts/data/check_shards.sh
 bash scripts/data/continuous_ingest.sh --batch-records 1000 --interval-seconds 10
 ```
 
-### `backup/`
+- `generate_financial_logs.py`: sinh CSV dữ liệu và chia shard theo `account_id % 2`.
+- `import_financial_logs.sh`: import CSV vào 2 source shards.
+- `check_shards.sh`: kiểm tra dữ liệu có nằm đúng shard không.
+- `continuous_ingest.sh`: mô phỏng dữ liệu mới đi vào liên tục.
 
-Dùng để tạo backup. `backup_full.sh` là logical backup cũ; `backup_base.sh` là physical base backup dùng cho PITR bằng WAL:
+## `backup/`
 
 ```bash
-bash scripts/backup/backup_full.sh
 bash scripts/backup/backup_base.sh --backup-id base-demo-001
-bash scripts/backup/sync_wal_to_minio.sh --scope all --switch-wal
 bash scripts/backup/daily_backup_scheduler.sh
+bash scripts/backup/sync_wal_to_minio.sh --scope all --switch-wal
+bash scripts/backup/wal_sync_scheduler.sh --interval-seconds 60
 ```
 
-### `restore/`
+- `backup_base.sh`: tạo physical base backup bằng `pg_basebackup`, chia chunk, tạo manifest và upload MinIO.
+- `daily_backup_scheduler.sh`: tự động chạy `backup_base.sh` hằng ngày lúc 00:00.
+- `sync_wal_to_minio.sh`: sync WAL archive local lên MinIO.
+- `wal_sync_scheduler.sh`: tự động chạy WAL sync theo chu kỳ.
+- `split_chunks.sh`: helper chia file backup thành chunks, được gọi bởi backup scripts.
 
-Dùng để restore vào 2 restore shards riêng, không ghi đè trực tiếp lên source shards:
+## `restore/`
 
 ```bash
-bash scripts/restore/restore_full.sh --backup-id <backup-id> --clean-work
-bash scripts/restore/check_restore.sh --backup-id <backup-id>
-bash scripts/restore/restore_pitr.sh --backup-id <backup-id> --target-time "<timestamp>" --clean-work
+bash scripts/restore/restore_pitr.sh \
+  --backup-id <backup-id> \
+  --target-time "<timestamp>" \
+  --clean-work
 ```
 
-### `experiments/`
+- `restore_pitr.sh`: restore base backup vào restore shards và replay WAL tới `target_time`.
 
-Dùng cho demo crash/RPO:
+## `experiments/`
 
 ```bash
+bash scripts/experiments/measure_rpo_only.sh \
+  --capture-source \
+  --source-stats-file reports/source_before_crash.json
 bash scripts/experiments/simulate_db_failure.sh --scope all --mode crash
-bash scripts/experiments/measure_rpo.sh --backup-id <backup-id>
-bash scripts/experiments/measure_rpo_wal.sh --delta-records 10000
+bash scripts/experiments/measure_rpo_only.sh \
+  --source-stats-file reports/source_before_crash.json \
+  --report-file reports/rpo_only.md
 ```
 
-## Ghi Chú
+- `simulate_db_failure.sh`: mô phỏng source shard bị crash hoặc stop.
+- `measure_rpo_only.sh`: lưu source stats trước crash hoặc đo RPO sau restore.
 
-- Tất cả shell script đều tự động `cd` về root của dự án, nên có thể gọi từ root bằng các lệnh như trong README.
-- Các lệnh destructive như crash/restore chỉ nên chạy khi đang demo hoặc thực nghiệm.
-- Với PITR đúng nghĩa, luồng quan trọng nhất là `backup/backup_base.sh` + `backup/sync_wal_to_minio.sh` + `restore/restore_pitr.sh`.
+## Legacy
+
+Các script sau thuộc nhánh full logical backup hoặc demo tự động cũ, không nằm trong luồng chính hiện tại:
+
+```text
+scripts/backup/backup_full.sh
+scripts/restore/restore_full.sh
+scripts/restore/check_restore.sh
+scripts/experiments/measure_rpo.sh
+scripts/experiments/measure_rpo_wal.sh
+```
+
+Giữ lại để tham khảo hoặc so sánh, nhưng không cần chạy trong workflow PITR hiện tại.
